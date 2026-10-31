@@ -3420,28 +3420,18 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
             },
           );
 
-          for (const stream of [false, true]) {
-            for (const { scopes, senderIsOwner } of [
-              { scopes: "operator.write", senderIsOwner: false },
-              { scopes: "operator.admin, operator.write", senderIsOwner: true },
-            ]) {
-              agentCommandMock.mockClear();
-              agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "hello" }] } as never);
-
-              const res = await postChatCompletions(port, chatRequest({ stream }), {
+          await expectDeclaredHttpOwnerIdentity({
+            requesterEmail: "operator@example.com",
+            post: (stream, headers) =>
+              postChatCompletions(port, chatRequest({ stream, user: "untrusted" }), {
                 "x-forwarded-for": "198.51.100.42",
                 "x-forwarded-proto": "https",
                 "x-forwarded-user": "operator@example.com",
-                "x-openclaw-scopes": scopes,
-                "x-openclaw-sender-is-owner": "true",
-              });
-
-              expect(res.status).toBe(200);
-              await res.text();
-              expect(agentCommandMock).toHaveBeenCalledTimes(1);
-              expect(firstAgentCommandOptions()?.senderIsOwner).toBe(senderIsOwner);
-            }
-          }
+                ...headers,
+              }),
+            consume: (response) => response.text(),
+            senderIsOwner: () => firstAgentCommandOptions()?.senderIsOwner,
+          });
 
           const trustedProxyHeaders = {
             "x-forwarded-for": "198.51.100.42",

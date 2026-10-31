@@ -12,6 +12,7 @@ type OwnerIdentityRequests = {
   post: (stream: boolean | undefined, headers: Record<string, string>) => Promise<Response>;
   consume: (response: Response, stream: boolean) => Promise<unknown>;
   senderIsOwner: () => unknown;
+  requesterEmail?: string;
 };
 
 export async function expectDeclaredHttpOwnerIdentity(params: OwnerIdentityRequests) {
@@ -30,6 +31,14 @@ export async function expectDeclaredHttpOwnerIdentity(params: OwnerIdentityReque
       await params.consume(response, stream);
       expect(agentCommandMock).toHaveBeenCalledTimes(1);
       expect(params.senderIsOwner()).toBe(senderIsOwner);
+      if (params.requesterEmail) {
+        const options = agentCommandMock.mock.calls[0]?.[0];
+        expect(options).toMatchObject({
+          messageChannel: "webchat",
+          runContext: { senderId: ensureProfileForEmail(params.requesterEmail).id },
+        });
+        expect(options).not.toHaveProperty("runContext.accountId");
+      }
     }
   }
 }
@@ -47,6 +56,7 @@ export async function expectSharedSecretHttpOwnerIdentity(params: OwnerIdentityR
     await params.consume(response, stream);
     expect(agentCommandMock).toHaveBeenCalledTimes(1);
     expect(params.senderIsOwner()).toBe(true);
+    expect(agentCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("runContext.senderId");
   }
   agentCommandMock.mockClear();
   const unauthorized = await params.post(undefined, {
