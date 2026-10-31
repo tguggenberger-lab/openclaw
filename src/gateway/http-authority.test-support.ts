@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect } from "vitest";
 import { resetConfigRuntimeState, type GatewayAuthConfig } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -8,11 +10,28 @@ import type { GatewayServer } from "./server.js";
 import { agentCommandMock, testState } from "./test-helpers.js";
 import { startClaimedGateway } from "./test-helpers.listener.js";
 
+export async function writeGatewayConfig(config: Record<string, unknown>) {
+  const configPath = process.env.OPENCLAW_CONFIG_PATH;
+  if (!configPath) {
+    throw new Error("OPENCLAW_CONFIG_PATH is required for gateway config tests");
+  }
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
+}
+
 type OwnerIdentityRequests = {
   post: (stream: boolean | undefined, headers: Record<string, string>) => Promise<Response>;
   consume: (response: Response, stream: boolean) => Promise<unknown>;
   senderIsOwner: () => unknown;
 };
+
+export function expectAuthenticatedHttpRequester(options: unknown, email: string) {
+  expect(options).toMatchObject({
+    messageChannel: "webchat",
+    runContext: { senderId: ensureProfileForEmail(email).id },
+  });
+  expect(options).not.toHaveProperty("runContext.accountId");
+}
 
 export async function expectDeclaredHttpOwnerIdentity(params: OwnerIdentityRequests) {
   for (const stream of [false, true]) {

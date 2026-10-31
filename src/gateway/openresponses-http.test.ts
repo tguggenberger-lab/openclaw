@@ -1,8 +1,6 @@
 // OpenAI Responses HTTP tests cover response creation, streaming, tool calls,
 // response-session lookup, limits, auth scopes, and provider error mapping.
-import fs from "node:fs/promises";
 import http from "node:http";
-import path from "node:path";
 import OpenAI from "openai";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -24,8 +22,10 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import {
   expectDeclaredHttpOwnerIdentity,
+  expectAuthenticatedHttpRequester,
   expectHttpForeignSessionAuthority,
   expectSharedSecretHttpOwnerIdentity,
+  writeGatewayConfig,
 } from "./http-authority.test-support.js";
 import {
   registerOpenResponsesHttpUploadTests,
@@ -116,15 +116,6 @@ async function startServer(port: TestPortClaim, auth: GatewayAuthConfig = { mode
       openResponsesEnabled: true,
     });
   });
-}
-
-async function writeGatewayConfig(config: Record<string, unknown>) {
-  const configPath = process.env.OPENCLAW_CONFIG_PATH;
-  if (!configPath) {
-    throw new Error("OPENCLAW_CONFIG_PATH is required for gateway config tests");
-  }
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
 }
 
 async function postResponses(
@@ -1981,7 +1972,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
 
               const res = await postResponses(
                 port,
-                { stream, model: "openclaw", input: "hi" },
+                { stream, model: "openclaw", input: "hi", user: "untrusted" },
                 {
                   "x-forwarded-for": "198.51.100.42",
                   "x-forwarded-proto": "https",
@@ -1995,6 +1986,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
               await ensureResponseConsumed(res);
               expect(agentCommandMock).toHaveBeenCalledTimes(1);
               expect(firstAgentOpts().senderIsOwner).toBe(senderIsOwner);
+              expectAuthenticatedHttpRequester(firstAgentOpts(), "operator@example.com");
             }
           }
 

@@ -1,8 +1,6 @@
 // OpenAI-compatible HTTP tests cover chat completions, streaming, tool calls,
 // session context, auth scopes, and provider error mapping.
-import fs from "node:fs/promises";
 import http from "node:http";
-import path from "node:path";
 import OpenAI from "openai";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -35,8 +33,10 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import {
   expectDeclaredHttpOwnerIdentity,
+  expectAuthenticatedHttpRequester,
   expectHttpForeignSessionAuthority,
   expectSharedSecretHttpOwnerIdentity,
+  writeGatewayConfig,
 } from "./http-authority.test-support.js";
 import {
   registerOpenAiHttpUploadTests,
@@ -106,15 +106,6 @@ async function startSharedSecretServer(port: TestPortClaim, mode: "token" | "pas
       openAiChatCompletionsEnabled: true,
     }),
   );
-}
-
-async function writeGatewayConfig(config: Record<string, unknown>) {
-  const configPath = process.env.OPENCLAW_CONFIG_PATH;
-  if (!configPath) {
-    throw new Error("OPENCLAW_CONFIG_PATH is required for gateway config tests");
-  }
-  await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
 }
 
 function chatRequest(overrides: Record<string, unknown> = {}) {
@@ -3408,18 +3399,23 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
               agentCommandMock.mockClear();
               agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "hello" }] } as never);
 
-              const res = await postChatCompletions(port, chatRequest({ stream }), {
-                "x-forwarded-for": "198.51.100.42",
-                "x-forwarded-proto": "https",
-                "x-forwarded-user": "operator@example.com",
-                "x-openclaw-scopes": scopes,
-                "x-openclaw-sender-is-owner": "true",
-              });
+              const res = await postChatCompletions(
+                port,
+                chatRequest({ stream, user: "untrusted" }),
+                {
+                  "x-forwarded-for": "198.51.100.42",
+                  "x-forwarded-proto": "https",
+                  "x-forwarded-user": "operator@example.com",
+                  "x-openclaw-scopes": scopes,
+                  "x-openclaw-sender-is-owner": "true",
+                },
+              );
 
               expect(res.status).toBe(200);
               await res.text();
               expect(agentCommandMock).toHaveBeenCalledTimes(1);
               expect(firstAgentCommandOptions()?.senderIsOwner).toBe(senderIsOwner);
+              expectAuthenticatedHttpRequester(firstAgentCommandOptions(), "operator@example.com");
             }
           }
 
