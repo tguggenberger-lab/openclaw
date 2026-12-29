@@ -28,8 +28,26 @@ describe("sanitizeGoogleAssistantFirstOrdering", () => {
     expect(messages).toHaveLength(1);
   });
 
-  it.each([undefined, NaN, Infinity, -Infinity])(
-    "uses a fixed fallback when the first timestamp is %s",
+  it.each([undefined, Number.NaN, Infinity, -Infinity])(
+    "uses the first finite timestamp in history when the first timestamp is %s",
+    (timestamp) => {
+      const recordedTimestamp = Date.parse("2026-10-09T10:00:00Z");
+      const messages = [
+        makeAgentAssistantMessage({ content: [], timestamp }),
+        makeAgentUserMessage({ content: "Hello", timestamp: recordedTimestamp }),
+        makeAgentUserMessage({ content: "Later turn", timestamp: recordedTimestamp - 60_000 }),
+      ];
+
+      expect(sanitizeGoogleAssistantFirstOrdering(messages)[0]).toEqual({
+        role: "user",
+        content: "(session bootstrap)",
+        timestamp: recordedTimestamp,
+      });
+    },
+  );
+
+  it.each([undefined, Number.NaN, Infinity, -Infinity])(
+    "uses a fixed fallback when no timestamp is finite (first: %s)",
     (timestamp) => {
       vi.useFakeTimers();
       const messages = [makeAgentAssistantMessage({ content: [], timestamp })];
@@ -40,7 +58,11 @@ describe("sanitizeGoogleAssistantFirstOrdering", () => {
       const second = sanitizeGoogleAssistantFirstOrdering(messages);
 
       expect(second[0]).toEqual(first[0]);
-      expect(first[0]).toEqual({ role: "user", content: "(session bootstrap)", timestamp: 0 });
+      expect(first[0]).toEqual({
+        role: "user",
+        content: "(session bootstrap)",
+        timestamp: Number.NaN,
+      });
     },
   );
 

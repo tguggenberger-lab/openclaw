@@ -11,10 +11,12 @@ export function sanitizeGoogleAssistantFirstOrdering(messages: AgentMessage[]): 
   // Google chat APIs reject assistant-first transcripts. The bootstrap marker
   // makes the mutation idempotent while preserving the original assistant turn.
   // Keep the boundary's timestamp prefix stable across replays, even without a recorded time.
+  // Number.NaN satisfies the required number type while suppressing the boundary's timestamp prefix.
   const bootstrap: AgentMessage = {
     role: "user",
     content: GOOGLE_TURN_ORDER_BOOTSTRAP_TEXT,
-    timestamp: Number.isFinite(messages[0].timestamp) ? messages[0].timestamp : 0,
+    timestamp:
+      messages.find((message) => Number.isFinite(message.timestamp))?.timestamp ?? Number.NaN,
   };
 
   return [bootstrap, ...messages];
