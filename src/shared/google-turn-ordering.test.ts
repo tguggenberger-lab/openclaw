@@ -1,0 +1,62 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../agents/test-helpers/agent-message-fixtures.js";
+import { sanitizeGoogleAssistantFirstOrdering } from "./google-turn-ordering.js";
+
+describe("sanitizeGoogleAssistantFirstOrdering", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the bootstrap identical across runs in different minutes", () => {
+    vi.useFakeTimers();
+    const timestamp = Date.parse("2026-10-09T10:00:00Z");
+    const messages = [
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Hello" }], timestamp }),
+    ];
+
+    vi.setSystemTime(new Date("2026-10-09T10:01:00Z"));
+    const first = sanitizeGoogleAssistantFirstOrdering(messages);
+    vi.setSystemTime(new Date("2026-10-09T10:03:00Z"));
+    const second = sanitizeGoogleAssistantFirstOrdering(messages);
+
+    expect(second[0]).toEqual(first[0]);
+    expect(first[0]).toEqual({ role: "user", content: "(session bootstrap)", timestamp });
+    expect(first.slice(1)).toEqual(messages);
+    expect(messages).toHaveLength(1);
+  });
+
+  it.each([undefined, NaN, Infinity, -Infinity])(
+    "uses a fixed fallback when the first timestamp is %s",
+    (timestamp) => {
+      vi.useFakeTimers();
+      const messages = [makeAgentAssistantMessage({ content: [], timestamp })];
+
+      vi.setSystemTime(new Date("2026-10-09T10:01:00Z"));
+      const first = sanitizeGoogleAssistantFirstOrdering(messages);
+      vi.setSystemTime(new Date("2026-10-09T10:03:00Z"));
+      const second = sanitizeGoogleAssistantFirstOrdering(messages);
+
+      expect(second[0]).toEqual(first[0]);
+      expect(first[0]).toEqual({ role: "user", content: "(session bootstrap)", timestamp: 0 });
+    },
+  );
+
+  it("leaves user-first histories unchanged", () => {
+    const messages = [makeAgentUserMessage({ content: "Hello", timestamp: 123 })];
+
+    expect(sanitizeGoogleAssistantFirstOrdering(messages)).toBe(messages);
+    expect(messages).toEqual([{ role: "user", content: "Hello", timestamp: 123 }]);
+  });
+
+  it("does not add another bootstrap when called on sanitized history", () => {
+    const messages = sanitizeGoogleAssistantFirstOrdering([
+      makeAgentAssistantMessage({ content: [] }),
+    ]);
+
+    expect(sanitizeGoogleAssistantFirstOrdering(messages)).toBe(messages);
+    expect(messages).toHaveLength(2);
+  });
+});
