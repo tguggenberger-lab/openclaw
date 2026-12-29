@@ -1,9 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ImageContent, UserMessage } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { markInboundContextLabel } from "../../../auto-reply/reply/inbound-context-marker.js";
 import { buildTimestampPrefix } from "../../../gateway/server-methods/agent-timestamp.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
+import { sanitizeGoogleAssistantFirstOrdering } from "../../../shared/google-turn-ordering.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
@@ -40,6 +41,46 @@ function contentOf(message: AgentMessage | undefined) {
 }
 
 describe("normalizeMessagesForLlmBoundary", () => {
+  describe("Google assistant-first bootstrap", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([timestamp, Number.NaN])(
+      "keeps stamped bootstrap bytes stable across clock minutes (first timestamp: %s)",
+      (firstTimestamp) => {
+        vi.useFakeTimers();
+        const messages = [
+          timestampedTextAssistant("Historical answer", firstTimestamp),
+          user("Follow-up"),
+        ];
+        vi.setSystemTime(new Date("2026-10-09T10:01:00Z"));
+        const first = normalizeMessagesForLlmBoundary(
+          sanitizeGoogleAssistantFirstOrdering(messages),
+          options,
+        );
+        vi.setSystemTime(new Date("2026-10-09T10:03:00Z"));
+        const second = normalizeMessagesForLlmBoundary(
+          sanitizeGoogleAssistantFirstOrdering(messages),
+          options,
+        );
+
+        expect(contentOf(first[0])).toBe("[Wed 2024-06-05 07:00 UTC] (session bootstrap)");
+        expect(contentOf(second[0])).toBe(contentOf(first[0]));
+      },
+    );
+
+    it("omits the bootstrap timestamp prefix when no history timestamp is finite", () => {
+      const messages = [timestampedTextAssistant("Historical answer", Number.NaN)];
+      const output = normalizeMessagesForLlmBoundary(
+        sanitizeGoogleAssistantFirstOrdering(messages),
+        options,
+      );
+
+      expect(contentOf(output[0])).toBe("(session bootstrap)");
+    });
+  });
+
   it("removes the synthetic current user without discarding operator context", () => {
     const update = buildSystemUpdateMessage("Preserve this update", "prompt-update", false);
     const runtime = buildRuntimeContextCustomMessage("Current facts", undefined, true)!;
