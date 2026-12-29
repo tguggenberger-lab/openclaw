@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentMessage } from "../agents/runtime/index.js";
 import {
   makeAgentAssistantMessage,
   makeAgentUserMessage,
@@ -43,6 +44,27 @@ describe("sanitizeGoogleAssistantFirstOrdering", () => {
         content: "(session bootstrap)",
         timestamp: recordedTimestamp,
       });
+    },
+  );
+
+  it.each([123, Number.NaN])(
+    "skips string timestamps before a numeric timestamp of %s",
+    (timestamp) => {
+      const messages: AgentMessage[] = [
+        makeAgentAssistantMessage({ content: [], timestamp: Number.NaN }),
+        {
+          role: "compactionSummary",
+          summary: "Earlier conversation",
+          tokensBefore: 100,
+          timestamp: "1717570800000",
+        },
+        makeAgentUserMessage({ content: "Hello", timestamp }),
+      ];
+
+      const result = sanitizeGoogleAssistantFirstOrdering(messages);
+
+      expect(result[0]).toEqual({ role: "user", content: "(session bootstrap)", timestamp });
+      expect(result.slice(1)).toEqual(messages);
     },
   );
 
