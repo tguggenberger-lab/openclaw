@@ -9,6 +9,7 @@ import type {
 import type { OpenClawConfig } from "../../config/config.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { buildRestartRecoveryTerminalDeliveryEvidence } from "../agent-command-restart-recovery.js";
@@ -217,6 +218,23 @@ describe("deliverAgentCommandResult payload normalization", () => {
     deliverOutboundPayloadsMock,
     latestOutboundDeliveryArgs,
     expectDeliveryStatusFields,
+  });
+
+  it("keeps undelivered CLI answers on stdout", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await deliverAgentCommandResultForTest({
+        runtime: defaultRuntime,
+        omitReplyTarget: true,
+        opts: { deliver: false },
+        payloads: [{ text: "cli-answer-marker" }],
+      });
+
+      expect(log).toHaveBeenCalledExactlyOnceWith("cli-answer-marker");
+      expect(deliverOutboundPayloadsMock).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("rechecks delivery ownership after asynchronous payload preparation", async () => {

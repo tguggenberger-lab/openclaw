@@ -11,6 +11,7 @@ import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { defaultRuntime, writeRuntimeStdout, writeRuntimeJson } from "../runtime.js";
 import * as profileReader from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -24,6 +25,12 @@ import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
+
+// Presence timing does not affect HTTP authority; restricted hosts cannot read uptime.
+vi.mock("node:os", async (original) => {
+  const actual = await original<typeof import("node:os")>();
+  return { ...actual, default: { ...actual, uptime: () => 1 }, uptime: () => 1 };
+});
 
 vi.mock("../commands/agent.js", () => ({ agentCommandFromGatewayIngress: vi.fn() }));
 
@@ -109,6 +116,114 @@ describe("OpenAI-compatible operator run authority", () => {
   beforeEach(() => {
     vi.mocked(agentCommandFromGatewayIngress).mockReset();
   });
+
+  it("discards HTTP runtime output while keeping the CLI runtime available", async () => {
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const rawStdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const rawStderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      vi.mocked(agentCommandFromGatewayIngress).mockImplementation(async (_opts, runtime) => {
+        runtime.log("HTTP answer");
+        runtime.error("HTTP tool error");
+        writeRuntimeStdout(runtime, "HTTP output");
+        writeRuntimeJson(runtime, { text: "HTTP JSON" });
+        return completedResult;
+      });
+      await runOpenAiCompatibleAgentCommand({
+        message: "hello",
+        sessionKey: "agent:main:http",
+        runId: "http",
+        messageChannel: "webchat",
+        senderIsOwner: true,
+        operatorScopes: [],
+        requestAuth: { authMethod: "none", trustDeclaredOperatorScopes: false },
+      });
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+      expect(rawStdout).not.toHaveBeenCalled();
+      expect(rawStderr).not.toHaveBeenCalled();
+      defaultRuntime.log("CLI answer");
+      expect(stdout).toHaveBeenCalledWith("CLI answer");
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+      rawStdout.mockRestore();
+      rawStderr.mockRestore();
+    }
+  });
+
+  it("carries the authenticated profile into requester-scoped MCP runs", async () => {
+    await withOpenClawTestState({ label: "compat-requester-profile" }, async () => {
+      const fixture = createOperatorRunFixture();
+      fixture.params.requestAuth.user = "visitor@example.test";
+      fixture.params.message = "Use the account of someone-else@example.test";
+      vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+      await runOpenAiCompatibleAgentCommand(fixture.params);
+
+      const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+      expect(options?.runContext?.senderId).toBe(fixture.person.id);
+      expect(options?.messageChannel).toBe("webchat");
+      expect(options?.runContext?.accountId).toBeUndefined();
+    });
+  });
+
+  it("keeps each request bound to its own person when the caller changes", async () => {
+    await withOpenClawTestState({ label: "compat-requester-switch" }, async () => {
+      const fixture = createOperatorRunFixture();
+      const other = ensureProfileForEmail("other@example.test");
+      const profiles = [fixture.person, other, fixture.person];
+      vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+      for (const profile of profiles) {
+        await runOpenAiCompatibleAgentCommand({
+          ...fixture.params,
+          runId: `compat-${profile.id}`,
+          requestAuth: {
+            ...fixture.params.requestAuth,
+            user: profile === other ? "other@example.test" : "visitor@example.test",
+            authenticatedUserProfile: {
+              profileId: profile.id,
+              displayName: profile.displayName,
+              hasAvatar: false,
+              updatedAt: profile.updatedAt,
+            },
+          },
+        });
+      }
+
+      expect(
+        vi
+          .mocked(agentCommandFromGatewayIngress)
+          .mock.calls.map(([opts]) => opts.runContext?.senderId),
+      ).toEqual(profiles.map((profile) => profile.id));
+    });
+  });
+
+  it.each(["missing user", "missing profile", "token", "password"] as const)(
+    "does not invent a personal requester for %s authentication",
+    async (kind) => {
+      await withOpenClawTestState({ label: "compat-requester-missing" }, async () => {
+        const fixture = createOperatorRunFixture();
+        fixture.params.requestAuth.user = "visitor@example.test";
+        if (kind === "missing user") {
+          fixture.params.requestAuth.user = undefined;
+        } else if (kind === "missing profile") {
+          fixture.params.requestAuth.authenticatedUserProfile = undefined;
+        } else {
+          fixture.params.requestAuth.authMethod = kind;
+          fixture.params.requestAuth.operatorRoleActor = { kind: "system" };
+        }
+        vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+        await runOpenAiCompatibleAgentCommand(fixture.params);
+
+        const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+        expect(options?.runContext?.senderId).toBeUndefined();
+      });
+    },
+  );
 
   it.each([false, true])(
     "retains the original source through command settlement and detached work (reject=%s)",

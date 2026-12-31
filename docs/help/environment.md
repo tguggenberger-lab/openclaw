@@ -69,6 +69,63 @@ Blank values and the literal strings `undefined` and `null` (after trimming) are
 
 Explicit path variables such as `OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`, and `OPENCLAW_GIT_DIR` still take precedence. OS-account tasks such as shell startup file detection, package-manager setup, and host `~` expansion may still use the real system home.
 
+### MCP OAuth return page
+
+These settings are read once when the Gateway starts. Restart the Gateway after
+changing them. They affect only `/oauth/mcp/callback`; other OAuth pages keep their
+existing appearance and behavior.
+
+| Variable                               | Purpose                                                                                                                                                                                                                 |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENCLAW_MCP_OAUTH_RETURN_THEME_FILE` | Optional path to a theme JSON file. Unset or empty keeps the existing page. Missing or invalid files select a neutral page without a bar and emit a fixed warning without the file path or contents. Startup continues. |
+| `OPENCLAW_MCP_OAUTH_RETURN_URL`        | Optional HTTPS return URL, for example `https://assistant.example.com/chat`. An optional port, base path, and trailing slash are allowed. Invalid values disable the button and emit a fixed warning without the value. |
+
+The return URL is limited to 512 characters. Each base-path segment must contain
+only `[A-Za-z0-9._~-]+`; `.` and `..` segments, empty segments, credentials,
+queries, fragments, percent encoding, and backslashes are rejected. A single
+trailing slash is allowed. Success returns to the base URL without a trailing
+slash (or `/` when there is no base path); all other outcomes return to the base
+URL plus `/settings/connectors`. For example, `https://assistant.example.com/chat/`
+returns to `https://assistant.example.com/chat` on success and
+`https://assistant.example.com/chat/settings/connectors` otherwise.
+
+The theme must be a regular file of at most 4096 bytes (symbolic links are rejected).
+It uses this exact schema; unknown fields at any level are errors:
+
+```json
+{
+  "schemaVersion": 1,
+  "bar": {
+    "background": "#242424",
+    "label": [{ "text": "Example", "color": "#fefefe" }],
+    "stripes": { "color": "#eeeeee" }
+  },
+  "button": { "background": "#353535", "color": "#fdfdfd" }
+}
+```
+
+`label` contains one to four parts, each with one to 40 Unicode characters.
+Control, formatting, directional, and line separator characters are rejected.
+Text is HTML-escaped. All colors must use six hexadecimal digits prefixed by `#`.
+The optional `stripes` field adds three diagonal strokes. Each label part against
+the bar background and the button text against its background must have a contrast
+ratio of at least 4.5:1; lower contrast selects the same neutral fallback and warning.
+Styles and the CSP hash are prepared once at startup from validated colors;
+label text never enters styles. Restart after changing the file.
+
+Themed and neutral pages use German or English according to `Accept-Language`
+quality and order, ignoring excluded (`q=0`) and invalid ranges, with English as
+the fallback. They load no images, scripts, fonts, or external styles. The return
+button leads to `/` after success and `/settings/connectors` otherwise.
+Without a return origin, the page has no button.
+
+Unknown, replayed, and concurrently consumed requests show **Check connection**.
+The callback completion result does not distinguish an expired request from one
+already completed successfully, so it cannot safely promise that nothing was
+connected. Only a correlated provider denial (`access_denied`) shows **Nothing
+connected**. HTTP statuses, state validation, and token storage are unchanged.
+Updates preserve the existing page unless the theme file setting is enabled.
+
 ### Temporary compile cache
 
 Packaged OpenClaw uses `NODE_COMPILE_CACHE/openclaw/<version>/<build>` when

@@ -1063,27 +1063,25 @@ describe("OpenResponses HTTP API (e2e)", () => {
             },
           );
 
+          const trustedProxyHeaders = {
+            "x-forwarded-for": "198.51.100.42",
+            "x-forwarded-proto": "https",
+            "x-forwarded-user": "operator@example.com",
+          };
           await expectDeclaredHttpOwnerIdentity({
+            requesterEmail: "operator@example.com",
             post: (stream, headers) =>
               postResponses(
                 port,
-                { stream, model: "openclaw", input: "hi" },
+                { stream, model: "openclaw", input: "hi", user: "untrusted" },
                 {
-                  "x-forwarded-for": "198.51.100.42",
-                  "x-forwarded-proto": "https",
-                  "x-forwarded-user": "operator@example.com",
+                  ...trustedProxyHeaders,
                   ...headers,
                 },
               ),
             consume: ensureResponseConsumed,
             senderIsOwner: () => firstAgentOpts().senderIsOwner,
           });
-
-          const trustedProxyHeaders = {
-            "x-forwarded-for": "198.51.100.42",
-            "x-forwarded-proto": "https",
-            "x-forwarded-user": "operator@example.com",
-          };
           for (const requestedSessionKey of [
             incognitoSessionKey,
             "dashboard:incognito-openresponses-http",

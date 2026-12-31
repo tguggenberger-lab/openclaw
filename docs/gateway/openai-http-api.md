@@ -232,6 +232,35 @@ If a tool produces no text, still include its result with `content: ""` or an em
 
 ## Streaming (SSE)
 
+Send `x-openclaw-progress: 1` to opt in to named `openclaw.progress` SSE events.
+Requests without that exact header retain the standard stream unchanged. Progress
+contains `kind` (`run`, `tool`, `thinking`, or `plan`), `phase` (`start`, `end`, or `delta`),
+and a stable `id`. Tool events include `name`; their `end` includes `ok`. Thinking
+deltas include `text` when the runtime produces thinking events. This does not
+change the agent's reasoning defaults. Tool arguments, results, errors, plan titles,
+and session metadata are excluded.
+
+Thinking has its own budget of 200 events and 64 KiB per response, including
+framing. Tool and plan events share a separate budget of the same size. Thinking
+deltas are coalesced at 250 ms intervals and flushed before tool/plan events and
+completion. A tool start closes the current thinking phase with `phase: "end"`;
+later thinking uses a new ID (`thinking-2`, and so on). Completion closes any open
+thinking phase. Exhausting the thinking budget drops only further thinking.
+Tool starts reserve capacity for their ends; when the tool/plan budget is full,
+new tool starts stop but admitted tools still end. A tool without a result at
+completion ends with `ok: false`. The normal completion always continues.
+Events are scoped to this run; child runs are excluded. Disconnecting clears
+pending thinking and timers, and no progress follows `[DONE]`.
+
+The same opt-in returns the trace ID propagated to model calls as
+`x-openclaw-trace-id` when available before headers. A streaming response also
+reports it once as a progress event, with `kind: "run"`, `phase: "start"`, and
+the 32-character trace ID in `id`, as soon as it is known. This event has independent
+capacity and can follow earlier steps: steps and streaming completion never wait
+for trace resolution. Non-streaming responses return only the header.
+If no model trace can be resolved, only the `run` event is omitted; no trace
+identity is invented.
+
 Streaming preserves repeated content from separate assistant messages. If a correction cannot be represented by appending to text already sent, the stream reports an error rather than completing with inconsistent content.
 
 Set `stream: true` to receive Server-Sent Events:

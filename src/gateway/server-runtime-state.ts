@@ -27,6 +27,7 @@ import {
   type GatewayTailscaleIngressMode,
 } from "./ingress-attribution.js";
 import { createSandboxHostHttpServer } from "./mcp-app-sandbox-http.js";
+import { resolveMcpOAuthReturnPage } from "./mcp-oauth-return-page.js";
 import { isLoopbackHost, resolveGatewayListenHosts } from "./net.js";
 import { createGatewayPortalService, type GatewayPortalService } from "./portals/portal-service.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
@@ -135,6 +136,7 @@ export async function createGatewayHttpTransport(params: {
   ) => ReturnType<PluginRuntimeCore["hooks"]["dispatchHookAgentTurn"]>;
 }> {
   const spawnBroker = getSpawnBroker();
+  const mcpOAuthReturnPage = resolveMcpOAuthReturnPage(process.env, params.log);
   const runWithReadOnlyWorkers = captureSqliteReadOnlyWorkerScope();
   if (params.testListener) {
     const address = params.testListener.address();
@@ -209,6 +211,7 @@ export async function createGatewayHttpTransport(params: {
     return await handleMcpOAuthCallback(req, res, {
       config: loadRuntimeConfig(),
       log: params.log,
+      returnPage: mcpOAuthReturnPage,
     });
   };
 

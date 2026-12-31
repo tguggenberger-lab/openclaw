@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { theme } from "../packages/terminal-core/src/theme.js";
 import { isVerbose, isYes, logVerbose, setVerbose, setYes } from "./globals.js";
 import { logDebug, logError, logInfo, logWarn } from "./logger.js";
+import { enableConsoleCapture } from "./logging/console.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "./logging/logger.js";
+import { loggingState } from "./logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "./logging/test-helpers/console-snapshot.js";
 import type { RuntimeEnv } from "./runtime.js";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 
@@ -18,6 +24,7 @@ describe("logger helpers", () => {
   });
 
   it("formats messages through runtime log/error", () => {
+    setLoggerOverride({ level: "silent", consoleLevel: "silent" });
     const log = vi.fn();
     const error = vi.fn();
     const runtime: RuntimeEnv = { log, error, exit: vi.fn() };
@@ -29,6 +36,36 @@ describe("logger helpers", () => {
     expect(log).toHaveBeenCalledTimes(2);
     expect(error).toHaveBeenCalledTimes(1);
   });
+
+  it.each([false, true])(
+    "keeps silent root diagnostics off the console (capture: %s)",
+    (capture) => {
+      const snapshot = captureConsoleSnapshot();
+      const { rawConsole, consolePatched } = loggingState;
+      loggingState.rawConsole = null;
+      loggingState.consolePatched = false;
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      setLoggerOverride({ level: "silent", consoleLevel: "silent" });
+      try {
+        if (capture) {
+          enableConsoleCapture();
+        }
+        logInfo("response text");
+        logWarn("tool warning");
+        logError('[tools] edit failed: rejected raw_params={"text":"tool input"}');
+
+        expect(log).not.toHaveBeenCalled();
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        restoreConsoleSnapshot(snapshot);
+        loggingState.rawConsole = rawConsole;
+        loggingState.consolePatched = consolePatched;
+        log.mockRestore();
+        error.mockRestore();
+      }
+    },
+  );
 
   it("only logs debug when verbose is enabled", () => {
     const logVerboseLocal = vi.spyOn(console, "log").mockImplementation(() => {});

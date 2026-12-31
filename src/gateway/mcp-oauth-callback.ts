@@ -1,4 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  readErrorCauses,
+} from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
@@ -6,10 +12,14 @@ import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { normalizeConfiguredMcpServers } from "../config/mcp-config-normalize.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
 import { renderOAuthPage } from "../shared/oauth-page.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  renderMcpOAuthReturnPage,
+  type McpOAuthReturnOutcome,
+  type McpOAuthReturnPage,
+} from "./mcp-oauth-return-page.js";
 
 const MCP_OAUTH_CALLBACK_PATH = "/oauth/mcp/callback";
 const MCP_OAUTH_CALLBACK_MAX_URL_BYTES = 8 * 1024;
@@ -31,11 +41,51 @@ const EXPIRED_HTML = renderOAuthPage({
 
 type CallbackLog = Pick<Console, "warn">;
 
-function respondHtml(res: ServerResponse, status: number, body: string): void {
+const OAUTH_FAILURE_CODES = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "invalid_request",
+  "unauthorized_client",
+  "access_denied",
+  "server_error",
+  "temporarily_unavailable",
+]);
+const NETWORK_FAILURE_CODES = new Set([
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "ERR_SSL_WRONG_VERSION_NUMBER",
+]);
+
+function callbackFailureReason(error: unknown): string {
+  for (const candidate of collectErrorGraphCandidates(error, readErrorCauses)) {
+    if (candidate instanceof OAuthError && OAUTH_FAILURE_CODES.has(candidate.errorCode)) {
+      return candidate.errorCode;
+    }
+    const code = extractErrorCode(candidate);
+    if (code && NETWORK_FAILURE_CODES.has(code)) {
+      return code;
+    }
+  }
+  return "unknown";
+}
+
+function respondHtml(res: ServerResponse, status: number, body: string, csp: string): void {
   res.statusCode = status;
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Content-Security-Policy", OAUTH_PAGE_CSP);
+  res.setHeader("Content-Security-Policy", csp);
   res.end(body);
 }
 
@@ -48,7 +98,7 @@ function isPerRequesterServer(server: Record<string, unknown>): boolean {
 export async function handleMcpOAuthCallback(
   req: IncomingMessage,
   res: ServerResponse,
-  params: { config: OpenClawConfig; log: CallbackLog },
+  params: { config: OpenClawConfig; log: CallbackLog; returnPage?: McpOAuthReturnPage },
 ): Promise<boolean> {
   if (req.method !== "GET") {
     return false;
@@ -58,6 +108,16 @@ export async function handleMcpOAuthCallback(
   if (url.pathname !== MCP_OAUTH_CALLBACK_PATH) {
     return false;
   }
+  const respond = (status: number, legacyBody: string, outcome: McpOAuthReturnOutcome) => {
+    respondHtml(
+      res,
+      status,
+      params.returnPage
+        ? renderMcpOAuthReturnPage(params.returnPage, outcome, req.headers["accept-language"])
+        : legacyBody,
+      params.returnPage ? params.returnPage.csp : OAUTH_PAGE_CSP,
+    );
+  };
   const configuredServers = Object.entries(
     normalizeConfiguredMcpServers(params.config.mcp?.servers),
   )
@@ -75,7 +135,7 @@ export async function handleMcpOAuthCallback(
     return false;
   }
   if (Buffer.byteLength(rawUrl, "utf8") > MCP_OAUTH_CALLBACK_MAX_URL_BYTES) {
-    respondHtml(res, 400, RETRY_HTML);
+    respond(400, RETRY_HTML, "error");
     return true;
   }
 
@@ -90,7 +150,7 @@ export async function handleMcpOAuthCallback(
       ?.searchParams.get("state")
       ?.trim() || undefined) !== state
   ) {
-    respondHtml(res, 404, EXPIRED_HTML);
+    respond(404, EXPIRED_HTML, "unknown");
     return true;
   }
 
@@ -98,16 +158,20 @@ export async function handleMcpOAuthCallback(
     storeKey.startsWith(requesterMcpOAuthStoreKeyPrefix(serverName, resolved.url)),
   );
   if (!configuredServer) {
-    respondHtml(res, 404, EXPIRED_HTML);
+    respond(404, EXPIRED_HTML, "unknown");
     return true;
   }
   if (url.searchParams.has("error")) {
-    respondHtml(res, 400, RETRY_HTML);
+    respond(
+      400,
+      RETRY_HTML,
+      url.searchParams.get("error") === "access_denied" ? "denied" : "error",
+    );
     return true;
   }
   const code = url.searchParams.get("code")?.trim();
   if (!code) {
-    respondHtml(res, 400, RETRY_HTML);
+    respond(400, RETRY_HTML, "error");
     return true;
   }
 
@@ -125,15 +189,18 @@ export async function handleMcpOAuthCallback(
       context,
     );
     if (result === "expired") {
-      respondHtml(res, 404, EXPIRED_HTML);
+      // The state may have been consumed by a successful concurrent callback.
+      // The completion owner cannot certify expiry without a connection.
+      respond(404, EXPIRED_HTML, "unknown");
       return true;
     }
-    respondHtml(res, 200, CONNECTED_HTML);
+    respond(200, CONNECTED_HTML, "connected");
   } catch (error) {
+    // Provider errors can contain callback parameters and credentials.
     params.log.warn(
-      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
+      `MCP OAuth callback failed for ${configuredServer.serverName}: ${callbackFailureReason(error)}.`,
     );
-    respondHtml(res, 400, RETRY_HTML);
+    respond(400, RETRY_HTML, "error");
   }
   return true;
 }

@@ -10,6 +10,7 @@ import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import {
   createClientToolNameConflictError,
   findClientToolNameConflicts,
@@ -38,6 +39,51 @@ async function executeTool(tool: AgentTool, callId: string) {
 }
 
 describe("agent tool definition adapter", () => {
+  it("keeps failed tool arguments and errors off silent stdout and stderr", async () => {
+    const argument = "tool-argument-marker";
+    const failure = "tool-failure-marker";
+    const execute = vi.fn<AgentTool["execute"]>(async () => {
+      throw new Error(failure);
+    });
+    const [definition] = toToolDefinitions([
+      {
+        name: "edit",
+        label: "Edit",
+        description: "Update text",
+        parameters: Type.Object({ text: Type.String() }),
+        execute,
+      },
+    ]);
+    setLoggerOverride({ level: "silent", consoleLevel: "silent" });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const result = await expectDefined(definition, "edit definition").execute(
+        "call-silent-error",
+        { text: argument },
+        undefined,
+        undefined,
+        extensionContext,
+      );
+
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[1]).toEqual({ text: argument });
+      expect(result.details).toMatchObject({ status: "error", error: failure });
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      stdout.mockRestore();
+      stderr.mockRestore();
+      resetLogger();
+    }
+  });
+
   it.each(["direct", "wrapped", "composed"] as const)(
     "preserves signal and update identity through %s execution",
     async (route) => {

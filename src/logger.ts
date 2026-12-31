@@ -1,6 +1,7 @@
 import { theme } from "../packages/terminal-core/src/theme.js";
 import { isVerbose } from "./global-state.js";
-import { writeRootConsoleLine } from "./logging/console.js";
+import { getConsoleSettings, writeRootConsoleLine } from "./logging/console.js";
+import { isLogLevelEnabled } from "./logging/levels.js";
 import { getLogger } from "./logging/logger.js";
 import { createSubsystemLogger } from "./logging/subsystem.js";
 import { defaultRuntime, type RuntimeEnv } from "./runtime.js";
@@ -29,8 +30,10 @@ function logWithSubsystem(level: LogMethod, message: string, runtime: RuntimeEnv
   }
   const runtimeMethod = level === "error" ? "error" : "log";
   const formatted = theme[level](message);
-  if (runtime !== defaultRuntime || !writeRootConsoleLine(runtimeMethod, formatted)) {
-    runtime[runtimeMethod](formatted);
+  if (runtime !== defaultRuntime || isLogLevelEnabled(level, getConsoleSettings().level)) {
+    if (runtime !== defaultRuntime || !writeRootConsoleLine(runtimeMethod, formatted)) {
+      runtime[runtimeMethod](formatted);
+    }
   }
   getLogger()[level](message);
 }

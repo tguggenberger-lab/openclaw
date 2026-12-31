@@ -436,7 +436,7 @@ describe("enableConsoleCapture", () => {
     async ({ log, consoleMethod }) => {
       vi.stubEnv("OPENCLAW_TEST_RUNTIME_LOG", "1");
       const logPath = tempLogPath();
-      setLoggerOverride({ level: "info", file: logPath });
+      setLoggerOverride({ level: "info", consoleLevel: "info", file: logPath });
       const consoleSpy = vi.fn();
       console[consoleMethod] = consoleSpy;
       enableConsoleCapture();

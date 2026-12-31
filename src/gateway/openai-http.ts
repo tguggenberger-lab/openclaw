@@ -73,6 +73,8 @@ import {
   resolveOpenAiChatCompletionsLimits,
   type ResolvedOpenAiChatCompletionsLimits,
 } from "./openai-compatible-input-limits.js";
+import { createOpenAiHttpProgress } from "./openai-http-progress.js";
+import { createOpenAiHttpTrace } from "./openai-http-trace.js";
 import {
   applyToolChoice,
   resolveChatToolChoice,
@@ -536,6 +538,7 @@ export async function handleOpenAiHttpRequest(
   if (rejectDisabledGatewayUpload(res, hasMedia)) {
     return true;
   }
+  const progressEnabled = req.headers["x-openclaw-progress"] === "1";
   const stream = payload.stream === true;
   const streamIncludeUsage = stream && payload.stream_options?.include_usage === true;
   const model = payload.model ?? "openclaw";
@@ -675,30 +678,66 @@ export async function handleOpenAiHttpRequest(
   }
 
   const runId = `chatcmpl_${randomUUID()}`;
+  let closed = false;
+  const trace = progressEnabled
+    ? createOpenAiHttpTrace(runId, (traceId) => {
+        if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
+          return;
+        }
+        if (!res.headersSent) {
+          res.setHeader("x-openclaw-trace-id", traceId);
+        } else {
+          progress?.start(traceId);
+        }
+      })
+    : undefined;
+  if (trace?.traceId) {
+    res.setHeader("x-openclaw-trace-id", trace.traceId);
+  }
+  abortController.signal.addEventListener("abort", () => trace?.dispose(), { once: true });
+  const progress: ReturnType<typeof createOpenAiHttpProgress> | undefined =
+    stream && progressEnabled
+      ? createOpenAiHttpProgress(res, () => closed || abortController.signal.aborted)
+      : undefined;
+  abortController.signal.addEventListener("abort", () => progress?.dispose(), { once: true });
   const created = Math.floor(Date.now() / 1000);
   const streamIdentity = { runId, model, created };
   const mergedExtraSystemPrompt = [prompt.extraSystemPrompt, toolChoice.extraSystemPrompt]
     .filter((part): part is string => Boolean(part))
     .join("\n\n");
-  const runAgentCommand = () =>
-    runOpenAiCompatibleAgentCommand({
-      message: prompt.message,
-      extraSystemPrompt: mergedExtraSystemPrompt,
-      images,
-      clientTools: toolChoice.tools,
-      modelOverride,
-      sessionKey,
-      runId,
-      messageChannel,
-      senderIsOwner,
-      requestAuth: handled.requestAuth,
-      operatorScopes: handled.operatorScopes,
-      abortSignal: abortController.signal,
-      hasCurrentClientAuthority: handled.requestAuth.hasCurrentClientAuthority,
-      hasClientUploads: hasMedia,
-      streamParams,
-      resolveGatewayContext: opts.resolveGatewayContext,
-    });
+  const runAgentCommand = async () => {
+    try {
+      return await runOpenAiCompatibleAgentCommand({
+        message: prompt.message,
+        extraSystemPrompt: mergedExtraSystemPrompt,
+        images,
+        clientTools: toolChoice.tools,
+        modelOverride,
+        sessionKey,
+        runId,
+        messageChannel,
+        senderIsOwner,
+        requestAuth: handled.requestAuth,
+        operatorScopes: handled.operatorScopes,
+        abortSignal: abortController.signal,
+        hasCurrentClientAuthority: handled.requestAuth.hasCurrentClientAuthority,
+        hasClientUploads: hasMedia,
+        streamParams,
+        resolveGatewayContext: opts.resolveGatewayContext,
+      });
+    } finally {
+      if (trace) {
+        // Non-streaming responses can still publish the resolved identity in headers.
+        // Streaming delivery never waits for optional diagnostic work.
+        if (!stream) {
+          await trace.settle();
+        } else {
+          trace.capturePending();
+        }
+        trace.dispose();
+      }
+    }
+  };
 
   if (!stream) {
     try {
@@ -777,7 +816,6 @@ export async function handleOpenAiHttpRequest(
   let finalToolCalls: ReturnType<typeof readOpenAiHttpRunTerminal>["pendingToolCalls"];
   let finalUsage: OpenAiChatCompletionsUsage | undefined;
   let finalizeScheduled = false;
-  let closed = false;
   let observedTerminalLifecycle = false;
   let terminalStreamError: { message: string; type: string; code?: string } | undefined;
   let terminalLifecyclePhase: "end" | "error" = "end";
@@ -811,6 +849,7 @@ export async function handleOpenAiHttpRequest(
         });
         return;
       }
+      progress?.finish();
       const content = text.slice(textStream.streamedText.length);
       if (content) {
         writeChatCompletionChoice(res, streamIdentity, { content });
@@ -841,6 +880,8 @@ export async function handleOpenAiHttpRequest(
     if (closed) {
       return;
     }
+
+    progress?.onEvent(evt);
 
     if (evt.stream === "assistant") {
       const { delta: content, replacement } = textStream.update(evt.data);
@@ -880,6 +921,7 @@ export async function handleOpenAiHttpRequest(
     if (closed) {
       return;
     }
+    progress?.finish();
     closed = true;
     unsubscribe();
     writeSse(res, { error });
@@ -893,12 +935,14 @@ export async function handleOpenAiHttpRequest(
   const releaseStreamRootWork = retainGatewayHttpResponseWork(res);
 
   onDisconnect = () => {
+    progress?.dispose();
     closed = true;
     unsubscribe();
     releaseStreamRootWork();
   };
 
   writeChatCompletionChoice(res, streamIdentity, { role: "assistant" });
+  progress?.start(trace?.traceId);
 
   void (async () => {
     try {
